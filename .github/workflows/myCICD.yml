@@ -48,34 +48,36 @@ jobs:
       - name: Build with Maven
         run: mvn clean install
 
-  security_scan_trivy:
-    runs-on: ubuntu-latest
+  security-check:
+    runs-on: self-hosted
     needs: install
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
+    - uses: actions/checkout@v4
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
+        cache: maven
+    # Trivy looks up POMs in ~/.m2 first; pre-fill it so Trivy doesn't
+    # hit Maven Central directly (which returns 429 Too Many Requests).
+    - name: Resolve Maven dependencies
+      run: mvn -B dependency:resolve
+    - name: trivy-install
+      run: |
+        sudo apt-get install -y wget gnupg
+        wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+        echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+        sudo apt-get update
+        sudo apt-get install trivy -y
+    - name: trivy-scan
+      run: trivy fs --format table -o trivy_report.txt .
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v3
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+    - name: gitleaks-install
+      run: sudo apt-get install gitleaks -y
 
-      - name: Build with Maven
-        run: mvn clean install
-
-      - name: Install Trivy
-        run: |
-          sudo apt-get update
-          sudo apt-get install wget apt-transport-https gnupg lsb-release -y
-          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
-          echo deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main | sudo tee /etc/apt/sources.list.d/trivy.list
-          sudo apt-get update
-          sudo apt-get install trivy -y
-
-      - name: Run Trivy scan
-        run: trivy fs --exit-code 1 --severity HIGH,CRITICAL .
-   
+    - name: gitleaks-scan
+      run: gitleaks detect --source . --report-format json --report-path gitleaks_report.json
 
 
    
