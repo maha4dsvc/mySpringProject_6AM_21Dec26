@@ -95,3 +95,63 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }} #OPTIONAL
 
+
+  # ---------------------------------------------------------------------------
+  # Build the Docker image from the WAR, scan it, push it to Docker Hub as :latest.
+  # Dev always runs :latest; the next job restarts the pods through Argo CD.
+  # Needs repo secret DOCKERHUB_TOKEN (Docker Hub access token, Read & Write).
+  # ---------------------------------------------------------------------------
+  docker_build_push:
+    runs-on: self-hosted
+    needs: SonarQube
+    permissions:
+      contents: write          # only used if values-dev.yaml needs fixing (last step)
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahalognapp28Dec26' }}
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || 'maha4iac' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download war artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: my-artifact
+          path: target
+
+      - name: Check Docker Hub token is set
+        env:
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "Image: $IMAGE:latest   Docker Hub user: $DOCKERHUB_USER"
+          if [ -z "$DH_TOKEN" ]; then
+            echo "::error::Secret DOCKERHUB_TOKEN is empty - add it under Settings > Secrets and variables > Actions > Repository secrets"
+            exit 1
+          fi
+
+      # Use plain docker if the runner user is in the "docker" group, else sudo docker.
+      # Login, build and push must use the same one (the login is saved per user).
+      - name: Choose docker or sudo docker
+        run: |
+          if docker info >/dev/null 2>&1; then
+            echo "DOCKER=docker" >> "$GITHUB_ENV"
+            echo "TRIVY=trivy"   >> "$GITHUB_ENV"
+          else
+            echo "Runner user is not in the docker group - using sudo"
+            echo "DOCKER=sudo docker" >> "$GITHUB_ENV"
+            echo "TRIVY=sudo trivy"   >> "$GITHUB_ENV"
+          fi
+
+      - name: Log in to Docker Hub
+        env:
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DH_TOKEN" | $DOCKER login -u "$DOCKERHUB_USER" --password-stdin
+
+      - name: Build Docker image
+        run: $DOCKER build -t "$IMAGE:latest" .
+
+      - name: Trivy image scan
+        # tee (not -o) so the report file is owned by the runner user, not root
+        run: $TRIVY image --format table "$IMAGE:latest" | tee trivy_image_report.txt
+
+      - name: Push Docker image
+        run: $DOCKER push "$IMAGE:latest"
