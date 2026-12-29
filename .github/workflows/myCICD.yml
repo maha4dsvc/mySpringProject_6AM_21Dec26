@@ -107,7 +107,7 @@ jobs:
     permissions:
       contents: write          # only used if values-dev.yaml needs fixing (last step)
     env:
-      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahalognapp28dec26' }}
+      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahaloginapp28dec26' }}
       DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || 'maha4iac' }}
     steps:
       - uses: actions/checkout@v4
@@ -155,3 +155,43 @@ jobs:
 
       - name: Push Docker image
         run: $DOCKER push "$IMAGE:latest"
+
+  # Argo CD keeps booking-dev in sync with Git. Because the tag is always "latest",
+  # Git does not change on a new build, so this job restarts the Deployment through
+  # Argo CD; with pullPolicy: Always the new pods pull the newest :latest image.
+  k8s_deploy_with_argo_cd:
+    runs-on: self-hosted
+    needs: docker_build_push
+    # Shows the app URL as a clickable link on the run page (next to this job)
+    environment:
+      name: dev
+      url: ${{ steps.app_url.outputs.url }}
+    steps:
+      - name: Install Argo CD CLI
+        run: |
+          if ! command -v argocd >/dev/null; then
+            # Download to RUNNER_TEMP: the workspace already has an "argocd/" folder from the repo
+            curl -fsSL -o "$RUNNER_TEMP/argocd-cli" https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+            sudo install -m 555 "$RUNNER_TEMP/argocd-cli" /usr/local/bin/argocd
+            rm -f "$RUNNER_TEMP/argocd-cli"
+          fi
+          argocd version --client
+      - name: Sync, restart and wait for booking-dev
+        env:
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_USERNAME: ${{ secrets.ARGOCD_USERNAME }}
+          ARGOCD_PASSWORD: ${{ secrets.ARGOCD_PASSWORD }}
+        run: |
+          # argocd needs host[:port] only - strip https:// , http:// , trailing "/" and spaces
+          ARGOCD_SERVER=$(echo "$ARGOCD_SERVER" | tr -d '[:space:]' | sed -E 's#^[a-zA-Z]+://##; s#/+$##')
+          echo "Argo CD server: $ARGOCD_SERVER"
+          echo "ARGOCD_HOST=$ARGOCD_SERVER" >> "$GITHUB_ENV"
+          argocd login "$ARGOCD_SERVER" --username "$ARGOCD_USERNAME" --password "$ARGOCD_PASSWORD" --insecure --grpc-web
+          argocd app get booking-dev --hard-refresh > /dev/null
+          argocd app sync booking-dev --prune || echo "Auto-sync already running"
+          argocd app wait booking-dev --sync --health --timeout 300
+          # Rolling restart = new pods = fresh pull of :latest (old pods stay until new ones are ready)
+          argocd app actions run booking-dev restart --kind Deployment --all
+          sleep 10
+          argocd app wait booking-dev --health --timeout 300
+          argocd app get booking-dev
