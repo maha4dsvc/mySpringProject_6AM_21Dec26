@@ -195,3 +195,5 @@ jobs:
           sleep 10
           argocd app wait booking-dev --health --timeout 300
           argocd app get booking-dev
+
+          
