@@ -7,7 +7,7 @@ replicaCount: 2
 # k8s_deploy_with_argo_cd job restarts the pods through Argo CD, so they pull it
 # (pullPolicy: Always).
 image:
-  repository: maha4iac/mahalognapp28dec26
+  repository: maha4iac/mahalognapp11dec26
   tag: "latest"
   pullPolicy: Always    # "latest" changes over time, so always pull the newest
 
