@@ -1,7 +1,7 @@
 # Dev: 3 pods, public Docker Hub image, AWS LoadBalancer (public URL)
 # helm install booking-dev ./myjavaapp -f ./myjavaapp/values-dev.yaml -n dev --create-namespace
 
-replicaCount: 2
+replicaCount: 4
 
 # Always "latest" (option B). Each pipeline run pushes a new :latest image and the
 # k8s_deploy_with_argo_cd job restarts the pods through Argo CD, so they pull it
