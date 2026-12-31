@@ -116,7 +116,7 @@ jobs:
     permissions:
       contents: write          # only used if values-dev.yaml needs fixing (last step)
     env:
-      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahalognapp11dec26' }}
+      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahalognapp31dec26' }}
       DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || 'maha4iac' }}
     steps:
       - uses: actions/checkout@v4
