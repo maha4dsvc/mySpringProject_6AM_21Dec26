@@ -1,26 +1,24 @@
-name: My Spring project CICD at 6am
+name:   My Sprint project CICD
 on:
   push:
-   branches: ["main"]
+    branches: [ "main" ]
+ 
 jobs:
-  install:
+  compile:
     runs-on: self-hosted
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
 
+    steps:
+      - uses: actions/checkout@v3
       - name: Set up JDK 17
         uses: actions/setup-java@v3
         with:
           distribution: 'temurin'
           java-version: '17'
-
       - name: Build with Maven
-        run: mvn clean install
-
+        run: mvn clean compile
   security-check:
     runs-on: self-hosted
-    needs: install
+    needs: compile
     steps:
     - uses: actions/checkout@v4
     - name: Set up JDK 17
@@ -49,9 +47,21 @@ jobs:
     - name: gitleaks-scan
       run: gitleaks detect --source . --report-format json --report-path gitleaks_report.json
 
-  SonarQube:
+  test:
     runs-on: self-hosted
     needs: security-check
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up JDK 17
+        uses: actions/setup-java@v3
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Run Tests
+        run: mvn test
+  package_sonar_scan:
+    runs-on: self-hosted
+    needs: test
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,7 +105,6 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }} #OPTIONAL
 
-
   # ---------------------------------------------------------------------------
   # Build the Docker image from the WAR, scan it, push it to Docker Hub as :latest.
   # Dev always runs :latest; the next job restarts the pods through Argo CD.
@@ -103,11 +112,11 @@ jobs:
   # ---------------------------------------------------------------------------
   docker_build_push:
     runs-on: self-hosted
-    needs: SonarQube
+    needs: package_sonar_scan
     permissions:
       contents: write          # only used if values-dev.yaml needs fixing (last step)
     env:
-      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahaloginapp28dec26' }}
+      IMAGE: ${{ vars.DOCKERHUB_REPO || 'maha4iac/mahalognapp11dec26' }}
       DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME || 'maha4iac' }}
     steps:
       - uses: actions/checkout@v4
@@ -156,6 +165,28 @@ jobs:
       - name: Push Docker image
         run: $DOCKER push "$IMAGE:latest"
 
+      - name: Log out of Docker Hub
+        if: always()
+        run: $DOCKER logout || true
+
+      # Safety net: values-dev.yaml must point at $IMAGE:latest. Normally it already
+      # does and nothing is committed. Starts from the newest main, retries if main moves.
+      - name: Make sure Helm values (dev) use the image
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            sed -i "s|^\(\s*repository:\).*|\1 $IMAGE|; s|^\(\s*tag:\).*|\1 \"latest\"|" helm/myjavaapp/values-dev.yaml
+            git add helm/myjavaapp/values-dev.yaml
+            if git diff --cached --quiet; then echo "values-dev.yaml already uses $IMAGE:latest"; exit 0; fi
+            git commit -m "Point dev at $IMAGE:latest [skip ci]"   # [skip ci] = no new pipeline run
+            git push origin HEAD:main && exit 0
+            echo "main moved, retrying ($attempt)"; sleep 5
+          done
+          exit 1
+
   # Argo CD keeps booking-dev in sync with Git. Because the tag is always "latest",
   # Git does not change on a new build, so this job restarts the Deployment through
   # Argo CD; with pullPolicy: Always the new pods pull the newest :latest image.
@@ -195,5 +226,35 @@ jobs:
           sleep 10
           argocd app wait booking-dev --health --timeout 300
           argocd app get booking-dev
+
+      # Read the app's LoadBalancer address from Argo CD (the runner has no kubectl)
+      # and show it in the log, in the run Summary and as the "dev" environment link.
+      - name: Show application URL
+        id: app_url
+        run: |
+          # Session token saved by "argocd login" in the previous step
+          TOKEN=$(grep -m1 'auth-token:' ~/.config/argocd/config | awk '{print $2}')
+          RES=$(curl -sk -H "Authorization: Bearer $TOKEN" \
+            "https://$ARGOCD_HOST/api/v1/applications/booking-dev/resource?namespace=dev&resourceName=booking-dev-myjavaapp&version=v1&kind=Service&group=")
+          # The live Service is returned as an escaped JSON string: pick out the LB hostname or IP
+          HOST=$(echo "$RES" | grep -oE '\\"(hostname|ip)\\":\\"[^\\]+' | head -1 | sed -E 's/.*:\\"//')
+          if [ -z "$HOST" ]; then
+            echo "::warning::LoadBalancer address not ready yet - run: kubectl get svc booking-dev-myjavaapp -n dev"
+            exit 0
+          fi
+          URL="http://$HOST"
+          echo "Application URL: $URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 🚀 booking-dev deployed"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| **Application** | $URL |"
+            echo "| Login page | $URL/login |"
+            echo "| Image | \`maha4iac/mahalognapp11dec26:latest\` |"
+            echo "| Argo CD | https://$ARGOCD_HOST/applications/argocd/booking-dev |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
 
           
